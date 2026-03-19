@@ -6,7 +6,9 @@
 import { spawn, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import * as path from 'path';
-import * as fs from 'fs';
+import { FileSystem, NodeFileSystem, InternalWorkerExecutor, DefaultWorkerExecutor } from '@claude-flow/shared';
+import { UnifiedMemoryService } from '@claude-flow/memory';
+export { ProviderWorkerExecutor } from './internal-executors/provider-executor.js';
 
 export interface WorkerConfig {
   id: string;
@@ -29,6 +31,13 @@ export interface WorkerResult {
   startedAt?: Date;
   completedAt?: Date;
   memoryKeys?: string[];
+}
+
+/**
+ * Interface for in-process worker execution
+ */
+export interface IInProcessWorker {
+  execute(prompt: string, options: any): Promise<string>;
 }
 
 export interface DualModeConfig {
@@ -55,8 +64,15 @@ export class DualModeOrchestrator extends EventEmitter {
   private config: Required<DualModeConfig>;
   private workers: Map<string, WorkerResult> = new Map();
   private processes: Map<string, ChildProcess> = new Map();
+  private fs: FileSystem;
+  private memoryService?: UnifiedMemoryService;
+  private internalExecutor: InternalWorkerExecutor;
+  private logger = {
+    info: (msg: string, meta?: any) => console.log(`[INFO] ${msg}`, meta || ''),
+    error: (msg: string, err?: any) => console.error(`[ERROR] ${msg}`, err || ''),
+  };
 
-  constructor(config: DualModeConfig) {
+  constructor(config: DualModeConfig, fs?: FileSystem, internalExecutor?: InternalWorkerExecutor) {
     super();
     this.config = {
       projectPath: config.projectPath,
@@ -66,6 +82,8 @@ export class DualModeOrchestrator extends EventEmitter {
       claudeCommand: config.claudeCommand ?? 'claude',
       codexCommand: config.codexCommand ?? 'claude', // Both use claude CLI
     };
+    this.fs = fs ?? new NodeFileSystem();
+    this.internalExecutor = internalExecutor ?? new DefaultWorkerExecutor();
   }
 
   /**
@@ -74,24 +92,23 @@ export class DualModeOrchestrator extends EventEmitter {
   async initializeSharedMemory(taskContext: string): Promise<void> {
     const { projectPath, sharedNamespace } = this.config;
 
-    // Initialize memory database
-    await this.runCommand(
-      'npx',
-      ['claude-flow@alpha', 'memory', 'init', '--force'],
-      projectPath
-    );
+    // Initialize internal memory service instead of npx calls
+    if (!this.memoryService) {
+      this.memoryService = new UnifiedMemoryService({
+        persistenceEnabled: true,
+        persistencePath: path.join(projectPath, '.claude-flow', 'memory.db'),
+        fs: this.fs,
+      });
+      await this.memoryService.initialize();
+    }
 
-    // Store task context
-    await this.runCommand(
-      'npx',
-      [
-        'claude-flow@alpha', 'memory', 'store',
-        '--key', 'task-context',
-        '--value', taskContext,
-        '--namespace', sharedNamespace
-      ],
-      projectPath
-    );
+    // Store task context using internal service
+    await this.memoryService.storeEntry({
+      key: 'task-context',
+      content: taskContext,
+      namespace: sharedNamespace,
+      type: 'working',
+    });
 
     this.emit('memory:initialized', { namespace: sharedNamespace, taskContext });
   }
@@ -119,7 +136,7 @@ export class DualModeOrchestrator extends EventEmitter {
     this.emit('worker:started', { id: config.id, role: config.role, platform: config.platform });
 
     try {
-      const output = await this.executeHeadless(config);
+      const output = await this.executeHeadless(result);
       result.status = 'completed';
       result.output = output;
       result.completedAt = new Date();
@@ -137,6 +154,12 @@ export class DualModeOrchestrator extends EventEmitter {
    */
   private async executeHeadless(config: WorkerConfig): Promise<string> {
     const { projectPath, timeout } = this.config;
+
+    // Check if we should run in-process (e.g. Antigravity)
+    if (process.env.ANTIGRAVITY === 'true' || process.env.RUN_IN_PROCESS === 'true') {
+      return this.executeInProcess(config);
+    }
+
     const command = config.platform === 'claude' ? this.config.claudeCommand : this.config.codexCommand;
 
     // Build the prompt with memory integration
@@ -197,6 +220,39 @@ export class DualModeOrchestrator extends EventEmitter {
         reject(err);
       });
     });
+  }
+
+  /**
+   * Execute worker in-process for Antigravity compatibility
+   */
+  private async executeInProcess(config: WorkerConfig): Promise<string> {
+    const enhancedPrompt = this.buildCollaborativePrompt(config);
+
+    this.emit('worker:in-process', { id: config.id, prompt: enhancedPrompt });
+
+    try {
+      const output = await this.internalExecutor.execute(config.role, enhancedPrompt, {
+        model: config.model,
+        maxTurns: config.maxTurns,
+        timeout: config.timeout,
+        sessionId: this.config.sharedNamespace,
+      });
+
+      // Store result to memory service if available
+      if (this.memoryService) {
+        await this.memoryService.storeEntry({
+          key: `${config.id}-result`,
+          content: output,
+          namespace: this.config.sharedNamespace,
+          type: 'working',
+        });
+      }
+
+      return output;
+    } catch (error) {
+      this.logger.error(`Internal execution failed for worker ${config.id}`, error);
+      throw error;
+    }
   }
 
   /**
@@ -325,15 +381,23 @@ Remember: Other agents depend on your results in shared memory. Be concise and s
    * Collect results from shared memory
    */
   private async collectSharedMemory(): Promise<Record<string, any>> {
-    const { projectPath, sharedNamespace } = this.config;
+    const { sharedNamespace } = this.config;
+
+    if (!this.memoryService) {
+      return {};
+    }
 
     try {
-      const output = await this.runCommand(
-        'npx',
-        ['claude-flow@alpha', 'memory', 'list', '--namespace', sharedNamespace, '--format', 'json'],
-        projectPath
-      );
-      return JSON.parse(output);
+      const entries = await this.memoryService.query({
+        namespace: sharedNamespace,
+        limit: 1000,
+      });
+
+      const memory: Record<string, any> = {};
+      for (const entry of entries) {
+        memory[entry.key] = entry.content;
+      }
+      return memory;
     } catch {
       return {};
     }

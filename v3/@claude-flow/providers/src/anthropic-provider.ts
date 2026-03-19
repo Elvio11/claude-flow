@@ -147,7 +147,7 @@ export class AnthropicProvider extends BaseProvider {
     const timeout = setTimeout(() => controller.abort(), this.config.timeout || 60000);
 
     try {
-      const response = await fetch(`${this.baseUrl}/messages`, {
+      const response = await this.fetch(`${this.baseUrl}/messages`, {
         method: 'POST',
         headers: this.headers,
         body: JSON.stringify(anthropicRequest),
@@ -175,7 +175,7 @@ export class AnthropicProvider extends BaseProvider {
     const timeout = setTimeout(() => controller.abort(), (this.config.timeout || 60000) * 2);
 
     try {
-      const response = await fetch(`${this.baseUrl}/messages`, {
+      const response = await this.fetch(`${this.baseUrl}/messages`, {
         method: 'POST',
         headers: this.headers,
         body: JSON.stringify(anthropicRequest),
@@ -280,7 +280,7 @@ export class AnthropicProvider extends BaseProvider {
   protected async doHealthCheck(): Promise<HealthCheckResult> {
     try {
       // Use a minimal request to check API availability
-      const response = await fetch(`${this.baseUrl}/messages`, {
+      const response = await this.fetch(`${this.baseUrl}/messages`, {
         method: 'POST',
         headers: this.headers,
         body: JSON.stringify({
