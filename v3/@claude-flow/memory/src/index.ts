@@ -204,6 +204,7 @@ import {
 } from './types.js';
 import { AgentDBAdapter, AgentDBAdapterConfig } from './agentdb-adapter.js';
 import { MemoryMigrator } from './migration.js';
+import { FileSystem } from '@claude-flow/shared';
 
 /**
  * Configuration for UnifiedMemoryService
@@ -256,6 +257,7 @@ export class UnifiedMemoryService extends EventEmitter implements IMemoryBackend
       persistenceEnabled: this.config.persistenceEnabled,
       persistencePath: this.config.persistencePath,
       maxEntries: this.config.maxEntries,
+      fs: this.config.fs,
     });
 
     // Forward adapter events

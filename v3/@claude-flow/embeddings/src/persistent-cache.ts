@@ -12,6 +12,7 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname } from 'path';
+import { FileSystem, NodeFileSystem } from '@claude-flow/shared';
 
 // Use 'any' for sql.js types to avoid complex typing issues
 // sql.js has its own types but they don't always match perfectly
@@ -62,10 +63,12 @@ export class PersistentEmbeddingCache {
   private readonly maxSize: number;
   private readonly ttlMs: number;
   private readonly autoSaveInterval: number;
+  private readonly fs: FileSystem;
 
-  constructor(config: PersistentCacheConfig) {
+  constructor(config: PersistentCacheConfig, fs?: FileSystem) {
     this.dbPath = config.dbPath;
     this.maxSize = config.maxSize ?? 10000;
+    this.fs = fs ?? new NodeFileSystem();
     this.ttlMs = config.ttlMs ?? 7 * 24 * 60 * 60 * 1000; // 7 days
     this.autoSaveInterval = config.autoSaveInterval ?? 30000; // 30 seconds
   }
@@ -85,13 +88,13 @@ export class PersistentEmbeddingCache {
 
       // Ensure directory exists
       const dir = dirname(this.dbPath);
-      if (!existsSync(dir)) {
-        mkdirSync(dir, { recursive: true });
+      if (!this.fs.existsSync(dir)) {
+        await this.fs.mkdir(dir, { recursive: true });
       }
 
       // Load existing database or create new
-      if (existsSync(this.dbPath)) {
-        const fileBuffer = readFileSync(this.dbPath);
+      if (this.fs.existsSync(this.dbPath)) {
+        const fileBuffer = await this.fs.readFile(this.dbPath);
         this.db = new this.SQL.Database(fileBuffer);
       } else {
         this.db = new this.SQL.Database();
@@ -155,13 +158,13 @@ export class PersistentEmbeddingCache {
   /**
    * Save database to file
    */
-  private saveToFile(): void {
+  private async saveToFile(): Promise<void> {
     if (!this.db) return;
 
     try {
       const data = this.db.export();
       const buffer = Buffer.from(data);
-      writeFileSync(this.dbPath, buffer);
+      await this.fs.writeFile(this.dbPath, buffer);
       this.dirty = false;
     } catch (error) {
       console.error('[persistent-cache] Save error:', error);
@@ -340,9 +343,9 @@ export class PersistentEmbeddingCache {
       stats.size = result[0]?.values[0]?.[0] as number ?? 0;
 
       // Get file size if exists
-      if (existsSync(this.dbPath)) {
+      if (this.fs.existsSync(this.dbPath)) {
         try {
-          const buffer = readFileSync(this.dbPath);
+          const buffer = await this.fs.readFile(this.dbPath);
           stats.dbSizeBytes = buffer.length;
         } catch {
           // Ignore

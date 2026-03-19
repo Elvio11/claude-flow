@@ -12,9 +12,9 @@
  * @module @claude-flow/shared/services/v3-progress
  */
 
-import { promises as fs, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync } from 'fs';
 import { join, basename, dirname } from 'path';
 import { EventEmitter } from 'events';
+import { FileSystem, NodeFileSystem } from '../infrastructure/filesystem.js';
 
 // ============================================================================
 // Types
@@ -61,6 +61,7 @@ export interface V3ProgressOptions {
   projectRoot?: string;
   writeToFile?: boolean;
   outputPath?: string;
+  fs?: FileSystem;
 }
 
 export interface ProgressChangeEvent {
@@ -107,6 +108,7 @@ export class V3ProgressService extends EventEmitter {
   private metricsPath: string;
   private lastMetrics: V3ProgressMetrics | null = null;
   private updateInterval: NodeJS.Timeout | null = null;
+  private fs: FileSystem;
 
   constructor(options: V3ProgressOptions = {}) {
     super();
@@ -114,6 +116,7 @@ export class V3ProgressService extends EventEmitter {
     this.v3Path = join(this.projectRoot, 'v3');
     this.cliPath = join(this.v3Path, '@claude-flow', 'cli', 'src');
     this.metricsPath = options.outputPath || join(this.projectRoot, '.claude-flow', 'metrics', 'v3-progress.json');
+    this.fs = options.fs || new NodeFileSystem();
   }
 
   /**
@@ -201,8 +204,8 @@ export class V3ProgressService extends EventEmitter {
    */
   async load(): Promise<V3ProgressMetrics | null> {
     try {
-      if (existsSync(this.metricsPath)) {
-        const content = readFileSync(this.metricsPath, 'utf-8');
+      if (this.fs.existsSync(this.metricsPath)) {
+        const content = await this.fs.readFile(this.metricsPath, 'utf-8');
         return JSON.parse(content);
       }
     } catch {
@@ -217,8 +220,8 @@ export class V3ProgressService extends EventEmitter {
   async persist(metrics: V3ProgressMetrics): Promise<void> {
     try {
       const dir = dirname(this.metricsPath);
-      if (!existsSync(dir)) {
-        mkdirSync(dir, { recursive: true });
+      if (!this.fs.existsSync(dir)) {
+        await this.fs.mkdir(dir, { recursive: true });
       }
 
       // Convert to v3-progress.json format for statusline compatibility
@@ -254,7 +257,7 @@ export class V3ProgressService extends EventEmitter {
         source: metrics.source,
       };
 
-      writeFileSync(this.metricsPath, JSON.stringify(output, null, 2));
+      await this.fs.writeFile(this.metricsPath, JSON.stringify(output, null, 2));
       this.emit('persisted', metrics);
     } catch (error) {
       this.emit('error', error);
@@ -319,7 +322,7 @@ export class V3ProgressService extends EventEmitter {
   private async countCliCommands(): Promise<{ commands: number; target: number }> {
     try {
       const commandsPath = join(this.cliPath, 'commands');
-      const files = await fs.readdir(commandsPath);
+      const files = await this.fs.readdir(commandsPath);
       const commands = files.filter(f => f.endsWith('.ts') && f !== 'index.ts').length;
       return { commands, target: TARGETS.CLI_COMMANDS };
     } catch {
@@ -330,12 +333,12 @@ export class V3ProgressService extends EventEmitter {
   private async countMcpTools(): Promise<{ tools: number; target: number }> {
     try {
       const toolsPath = join(this.cliPath, 'mcp-tools');
-      const files = await fs.readdir(toolsPath);
+      const files = await this.fs.readdir(toolsPath);
       const toolModules = files.filter(f => f.endsWith('-tools.ts'));
 
       let tools = 0;
       for (const toolFile of toolModules) {
-        const content = await fs.readFile(join(toolsPath, toolFile), 'utf-8');
+        const content = await this.fs.readFile(join(toolsPath, toolFile), 'utf-8');
         const matches = content.match(/name:\s*['"][^'"]+['"]/g);
         if (matches) tools += matches.length;
       }
@@ -349,7 +352,7 @@ export class V3ProgressService extends EventEmitter {
   private async countHooksSubcommands(): Promise<{ subcommands: number; target: number }> {
     try {
       const hooksPath = join(this.cliPath, 'commands', 'hooks.ts');
-      const content = await fs.readFile(hooksPath, 'utf-8');
+      const content = await this.fs.readFile(hooksPath, 'utf-8');
 
       // Count subcommand definitions
       const lines = content.split('\n');
@@ -378,29 +381,42 @@ export class V3ProgressService extends EventEmitter {
     let utility = 0;
 
     try {
-      const dirs = await fs.readdir(packagesPath, { withFileTypes: true });
+      const dirs = await this.fs.readdir(packagesPath);
 
       for (const dir of dirs) {
         // Skip hidden directories
-        if (!dir.isDirectory() || dir.name.startsWith('.')) continue;
+        if (dir.startsWith('.')) continue;
 
-        list.push(dir.name);
+        // Check if it is a directory
+        const stats = await this.fs.stat(join(packagesPath, dir));
+        if (!stats.isDirectory()) continue;
+
+        list.push(dir);
 
         // Check for DDD structure
         try {
-          const srcPath = join(packagesPath, dir.name, 'src');
-          const srcDirs = await fs.readdir(srcPath, { withFileTypes: true });
-          const hasDomain = srcDirs.some(d => d.isDirectory() && d.name === 'domain');
-          const hasApp = srcDirs.some(d => d.isDirectory() && d.name === 'application');
+          const srcPath = join(packagesPath, dir, 'src');
+          const srcDirs = await this.fs.readdir(srcPath);
+
+          let hasDomain = false;
+          let hasApp = false;
+
+          for (const srcDir of srcDirs) {
+            const s = await this.fs.stat(join(srcPath, srcDir));
+            if (s.isDirectory()) {
+              if (srcDir === 'domain') hasDomain = true;
+              if (srcDir === 'application') hasApp = true;
+            }
+          }
 
           if (hasDomain || hasApp) {
             explicit++;
-          } else if (UTILITY_PACKAGES.has(dir.name)) {
+          } else if (UTILITY_PACKAGES.has(dir)) {
             utility++;
           }
         } catch {
           // Check if it's a utility package without src
-          if (UTILITY_PACKAGES.has(dir.name)) {
+          if (UTILITY_PACKAGES.has(dir)) {
             utility++;
           }
         }
@@ -427,17 +443,18 @@ export class V3ProgressService extends EventEmitter {
 
     const countDir = async (dir: string): Promise<void> => {
       try {
-        const entries = await fs.readdir(dir, { withFileTypes: true });
+        const entries = await this.fs.readdir(dir);
 
         for (const entry of entries) {
-          const fullPath = join(dir, entry.name);
+          const fullPath = join(dir, entry);
+          const stats = await this.fs.stat(fullPath);
 
-          if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
+          if (stats.isDirectory() && !entry.startsWith('.') && entry !== 'node_modules') {
             await countDir(fullPath);
-          } else if (entry.isFile() && entry.name.endsWith('.ts')) {
+          } else if (stats.isFile() && entry.endsWith('.ts')) {
             totalFiles++;
             try {
-              const content = await fs.readFile(fullPath, 'utf-8');
+              const content = await this.fs.readFile(fullPath, 'utf-8');
               totalLines += content.split('\n').length;
             } catch {}
           }

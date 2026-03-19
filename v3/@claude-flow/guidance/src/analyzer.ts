@@ -607,6 +607,9 @@ interface HeadlessBenchmarkTask {
 
 class DefaultHeadlessExecutor implements IHeadlessExecutor {
   async execute(prompt: string, workDir: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    if (process.env.ANTIGRAVITY === 'true' || process.env.RUN_IN_PROCESS === 'true') {
+      throw new Error('DefaultHeadlessExecutor is disabled in Antigravity environment. Use an in-process executor.');
+    }
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const execFileAsync = promisify(execFile);

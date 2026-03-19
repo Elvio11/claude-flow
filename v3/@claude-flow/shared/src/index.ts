@@ -193,3 +193,9 @@ export * from './resilience/index.js';
 // Services
 // =============================================================================
 export * from './services/index.js';
+
+// =============================================================================
+// Infrastructure - ADR-054
+// =============================================================================
+export * from './infrastructure/filesystem.js';
+export * from './infrastructure/worker-executor.js';

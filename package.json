@@ -55,7 +55,10 @@
     "v3:security": "npm run security:audit && npm run security:test"
   },
   "dependencies": {
+    "better-sqlite3": "^12.8.0",
+    "dotenv": "^17.3.1",
     "semver": "^7.6.0",
+    "sql.js": "^1.14.1",
     "zod": "^3.22.4"
   },
   "optionalDependencies": {

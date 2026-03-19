@@ -1088,8 +1088,66 @@ export class MCPServer extends EventEmitter implements IMCPServer {
       category: 'system',
     });
 
+    // Swarm execution tool
+    this.registerTool({
+      name: 'swarm/execute',
+      description: 'Execute a collaborative swarm task',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: 'The task for the swarm to complete' },
+          department_context: { type: 'string', description: 'Context about the department triggering the swarm' },
+          template: { type: 'string', description: 'Template to use (feature, security, refactor)', default: 'feature' },
+        },
+        required: ['task', 'department_context'],
+      },
+      handler: async (input: any) => {
+        if (!this.orchestrator) {
+          throw new Error('Orchestrator not initialized in MCP server');
+        }
+
+        const { task, department_context, template = 'feature' } = input;
+
+        // This requires the orchestrator to be a DualModeOrchestrator
+        // We'll use dynamic import to avoid circular dependencies if needed,
+        // but here we just cast if we're sure of the type or use duck typing.
+        const orch = this.orchestrator as any;
+
+        if (typeof orch.runCollaboration !== 'function') {
+          throw new Error('Provided orchestrator does not support runCollaboration');
+        }
+
+        const { CollaborationTemplates } = await import('@claude-flow/codex/dual-mode');
+        let workers;
+        switch(template) {
+          case 'security': workers = CollaborationTemplates.securityAudit(task); break;
+          case 'refactor': workers = CollaborationTemplates.refactoring(task); break;
+          default: workers = CollaborationTemplates.featureDevelopment(task); break;
+        }
+
+        return await orch.runCollaboration(workers, department_context);
+      },
+      category: 'swarm',
+    });
+
+    // Alias for execute_swarm as requested in the audit
+    this.registerTool({
+      name: 'execute_swarm',
+      description: 'Execute a collaborative swarm task (Legacy/Antigravity alias)',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task: { type: 'string' },
+          department_context: { type: 'string' },
+        },
+        required: ['task', 'department_context'],
+      },
+      handler: async (input: any) => this.toolRegistry.execute('swarm/execute', input, { sessionId: 'internal', requestId: 'internal' }),
+      category: 'swarm',
+    });
+
     this.logger.info('Built-in tools registered', {
-      count: 4,
+      count: 6,
     });
   }
 
